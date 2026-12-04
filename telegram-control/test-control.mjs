@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parseCommand, parseCallback, authorised, authorisedCallback, validSession, Control} from './worker.mjs';
+import {parseCommand, parseCallback, authorised, authorisedCallback, validSession, validFieldMap, Control} from './worker.mjs';
 test('commands are namespaced and arguments allowlisted',()=>{
  assert.equal(parseCommand('/status'),null);
  assert.deepEqual(parseCommand('/tt_login snackersbox'),{action:'login',shop:'snackersbox'});
@@ -145,4 +145,12 @@ test('only the authenticated viewer can read login status, including after the r
  assert.equal((await result('failed')).status,200);
  await runner('finish',{method:'POST'});
  assert.deepEqual(await (await viewerStatus('tt_session='+key)).json(),{status:'saved'});
+});
+
+test('field metadata contains only bounded rectangles and keyboard enums',()=>{
+ assert(validFieldMap([[10,20,50,60,'email',1]]));
+ assert(!validFieldMap([[10,20,50,60,'email',1,'secret']]));
+ assert(!validFieldMap([[10,20,3000,60,'email',1]]));
+ assert(!validFieldMap([[10,20,50,60,'secret',1]]));
+ assert(!validFieldMap(Array(33).fill([10,20,50,60,'email',1])));
 });

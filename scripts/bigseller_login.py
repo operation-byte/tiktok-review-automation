@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
 from scripts.bigseller_state import BigSellerStateStore
 from scripts.bigseller_control import notify, publish
-from scripts.login_browser import control, private_desktop
+from scripts.login_browser import FieldPublisher, control, private_desktop
 
 INVENTORY_URL = 'https://www.bigseller.com/web/inventory/index.htm'
 
@@ -34,13 +34,14 @@ def main():
         with private_desktop(), sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=False, channel=os.getenv("BROWSER_CHANNEL") or None)
             context = browser.new_context(storage_state=state, viewport={'width': 1440, 'height': 900}, locale='en-SG', timezone_id='Asia/Singapore')
+            fields = FieldPublisher()
             try:
                 page = context.new_page()
                 control('ready')
                 page.goto(INVENTORY_URL, wait_until='domcontentloaded', timeout=90000)
                 deadline = time.monotonic() + 14 * 60
                 while time.monotonic() < deadline:
-                    page.wait_for_timeout(2500)
+                    fields.wait(context, 1.25)
                     if not control('poll').get('save'):
                         continue
                     try:
@@ -56,6 +57,7 @@ def main():
                     success = True
                     break
             finally:
+                fields.close()
                 context.close()
                 browser.close()
         if not success:
