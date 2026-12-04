@@ -9,7 +9,7 @@ from playwright.sync_api import Error as BrowserError, sync_playwright
 from scripts.github_state import GitHubStateStore
 from scripts.state_vault import pack, unpack
 from scripts.control_report import publish
-from scripts.login_browser import control, private_desktop
+from scripts.login_browser import FieldPublisher, SaveSignal, control, private_desktop
 
 SHOP_LABELS = {
     'welive_main': {'welive supermarket sg', 'welive supermarket'},
@@ -80,15 +80,17 @@ def observe(page, shop):
     return 'seller_home' if not ratings_page(url) else 'checking'
 
 
-def wait_for_verified_login(context, shop, *, timeout, viewer_opened, status):
+def wait_for_verified_login(context, shop, *, timeout, viewer_opened, status, fields=None, requested=lambda: False):
     """Verify in the runner, independent of the viewer. Never save a different shop."""
     deadline = time.monotonic() + timeout
     last_page, last_state, probe = None, None, None
+    rejected = False
     checked_home = False
     while time.monotonic() < deadline:
         if not viewer_opened():
             time.sleep(1)
             continue
+        manual = requested()
         tabs = list(reversed(context.pages))
         # Do not trust a background tab that showed a shop before the user
         # selected a different one. Prefer the currently focused seller tab.
@@ -110,6 +112,7 @@ def wait_for_verified_login(context, shop, *, timeout, viewer_opened, status):
         if current == 'verified':
             if last_page is page and last_state == 'verified':
                 return True
+            rejected = False
             status('checking')
         elif current == 'seller_home':
             status('checking')
@@ -127,9 +130,14 @@ def wait_for_verified_login(context, shop, *, timeout, viewer_opened, status):
                         except BrowserError:
                             pass
         else:
-            status(current)
+            if manual:
+                rejected = True
+            status('not_verified' if rejected and current == 'waiting' else current)
         last_page, last_state = page, current
-        time.sleep(1.25)
+        if fields:
+            fields.wait(context, .5 if manual else 1)
+        else:
+            time.sleep(1.25)
     return False
 
 
@@ -149,15 +157,7 @@ def main():
         raise RuntimeError('Existing encrypted state required')
     unpack(blob, Path('.'))
     c.state = c.load_state()
-    opened = False
     previous = None
-
-    def viewer_opened():
-        nonlocal opened
-        if not opened:
-            details = control('poll')
-            opened = bool(details.get('opened') or details.get('save'))
-        return opened
 
     def status(value):
         nonlocal previous
@@ -171,17 +171,21 @@ def main():
     try:
         with private_desktop(), sync_playwright() as p:
             context = launch_profile_context(p.chromium, PROFILES[shop], argparse.Namespace(headless=False, browser_window_state='normal'))
+            fields = FieldPublisher()
+            signals = None
             try:
                 load_cookies_into(context, shop)
                 page = context.pages[0] if context.pages else context.new_page()
                 control('ready')
+                signals = SaveSignal()
                 started = time.monotonic()
                 try:
                     page.goto(RATINGS_URL, wait_until='commit', timeout=15000)
                 except BrowserError:
                     pass  # The owner can complete navigation in the viewer.
                 if not wait_for_verified_login(context, shop, timeout=max(0, 14 * 60 - (time.monotonic() - started)),
-                                               viewer_opened=viewer_opened, status=status):
+                                               viewer_opened=lambda: signals.opened, status=status, fields=fields,
+                                               requested=signals.take):
                     status('expired')
                     c.notify(f'Login for {shop} ended before the correct shop could be verified. No new session was saved. Open a fresh login link and select the requested shop.')
                     return 2
@@ -200,6 +204,9 @@ def main():
                     print('Login saved; confirmation delivery failed.', flush=True)
                 return 0
             finally:
+                if signals:
+                    signals.close()
+                fields.close()
                 context.close()
     except Exception:
         status('failed')
