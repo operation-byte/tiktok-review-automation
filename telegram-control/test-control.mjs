@@ -124,3 +124,25 @@ test('relay sockets pass VNC bytes as ArrayBuffers, not Blobs',()=>{
  try{const c=new Control({storage:{}},{});try{c.socket('agent')}catch(e){if(!(e instanceof RangeError))throw e;}assert.equal(c.agent.binaryType,'arraybuffer');}
  finally{globalThis.WebSocketPair=original;}
 });
+
+test('only the authenticated viewer can read login status, including after the runner ends',async()=>{
+ const key='fake-viewer-cookie';
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key)))).map(x=>x.toString(16).padStart(2,'0')).join('');
+ const data=new Map([['session',{expires:Date.now()+60000,status:'ready',keyHash:digest}],['viewerOpened',true]]);
+ const control=new Control({storage:{get:async k=>data.get(k),put:async(k,v)=>data.set(k,v),delete:async k=>data.delete(k)}},{});
+ const env={CONTROL_TOKEN:'runner-secret',CONTROL:{idFromName:x=>x,get:()=>({fetch:(...args)=>control.fetch(typeof args[0]==='string'?new Request(...args):args[0])})}};
+ const id='12345678-1234-1234-1234-123456789abc';
+ const viewerStatus=(cookie,origin='https://test')=>worker.fetch(new Request('https://test/save-status/'+id,{method:'POST',headers:{Origin:origin,Cookie:cookie}}),env);
+ const runner=(op,options={})=>worker.fetch(new Request('https://test/api/session/'+id+'/'+op,{...options,headers:{Authorization:'Bearer runner-secret',...options.headers}}),env);
+ const result=(status)=>runner('login-result',{method:'POST',body:JSON.stringify({status})});
+ const poll=await runner('poll');
+ assert.equal((await poll.json()).opened,true);
+ assert.equal((await result('wrong_shop')).status,200);
+ assert.equal((await viewerStatus('tt_session='+key)).status,200);
+ assert.equal((await viewerStatus('tt_session='+key,'https://evil.example')).status,403);
+ assert.equal((await viewerStatus('tt_session=other')).status,403);
+ assert.equal((await result('saved')).status,200);
+ assert.equal((await result('failed')).status,200);
+ await runner('finish',{method:'POST'});
+ assert.deepEqual(await (await viewerStatus('tt_session='+key)).json(),{status:'saved'});
+});

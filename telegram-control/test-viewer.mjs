@@ -3,73 +3,91 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 
-// Exercise the viewer event handlers without opening a private remote session.
 function viewer(service='tiktok',touch=true){
- const nodes=new Map();let document;
+ const nodes=new Map(),pointers=[],requests=[],timers=[];let document;
+ const canvas={width:1440,height:900,dispatchEvent(e){pointers.push(e)}};
  const element=id=>{
-  const attrs={},events={};
-  return {id,attrs,events,dataset:{},value:'',style:{setProperty(){}},classList:{toggle(){}},
+  const attrs={},events={},styles={};
+  return {id,attrs,events,styles,dataset:{},value:'',clientWidth:360,clientHeight:225,
+   style:{setProperty(k,v){styles[k]=v}},
    setAttribute(k,v){attrs[k]=v},getAttribute(k){return attrs[k]},
    addEventListener(k,fn,options){events[k]={fn,options}},
-   querySelector(){return {width:1440,height:900}},setSelectionRange(){},
+   querySelector(){return canvas},getBoundingClientRect(){return {left:0,top:0}},setSelectionRange(){},
    focus(){document.activeElement=this},blur(){if(document.activeElement===this){document.activeElement=null;events.blur?.fn()}},
-   fire(k,event={}){events[k]?.fn(event)},
+   fire(k,event={}){events[k]?.fn({type:k,preventDefault(){},stopPropagation(){},...event})},
   };
  };
- document={activeElement:null,getElementById(id){if(!nodes.has(id))nodes.set(id,element(id));return nodes.get(id)},querySelector(){return element('heading')},documentElement:element('root')};
- let session;
+ document={activeElement:null,getElementById(id){if(!nodes.has(id))nodes.set(id,element(id));return nodes.get(id)},querySelector(){return element('heading')}};
+ let session,status='waiting';
  class RFB{
   constructor(){session=this;this.events={};this.keys=[];}
   addEventListener(k,fn){this.events[k]=fn}
   sendKey(sym,_code,down){if(down)this.keys.push(sym)}
   disconnect(){}
  }
- const context=vm.createContext({RFBModule:RFB,document,location:{pathname:'/viewer/test',search:'?service='+service,protocol:'https:',host:'test'},URLSearchParams,matchMedia:()=>({matches:touch}),setTimeout:()=>1,clearTimeout(){},setInterval(){},innerHeight:700,window:{addEventListener(){}},fetch:async()=>({ok:true})});
+ class PointerEvent{constructor(type,options){Object.assign(this,{type},options)}}
+ const context=vm.createContext({RFBModule:RFB,document,location:{pathname:'/viewer/test',search:'?service='+service,protocol:'https:',host:'test'},URLSearchParams,matchMedia:()=>({matches:touch}),setTimeout:()=>1,clearTimeout(){},setInterval(fn){timers.push(fn);return timers.length},clearInterval(){},window:{addEventListener(){}},WheelEvent:PointerEvent,MouseEvent:PointerEvent,fetch:async(path,options)=>{requests.push([path,options]);return {ok:true,json:async()=>({status})}}});
  vm.runInContext(readFileSync(new URL('./viewer.js',import.meta.url),'utf8').replace(/^import .*\n/,''),context);
  session.events.connect();
- return {nodes,session,document};
+ return {nodes,session,document,pointers,requests,setStatus(value){status=value},timers};
 }
-for(const service of ['tiktok','bigseller'])test(`${service}: tap opens keyboard before noVNC stops propagation; swipe does not`,()=>{
- const {nodes,document}=viewer(service),screen=nodes.get('screen'),input=nodes.get('type');
+const point=(clientX,clientY)=>({clientX,clientY});
+function tap(screen,x=10,y=20){
+ const t=point(x,y);
+ screen.fire('touchstart',{touches:[t]});screen.fire('touchend',{touches:[],changedTouches:[t]});
+}
+for(const service of ['tiktok','bigseller'])test(`${service}: mobile tap sends one click and opens keyboard; drag sends only scroll`,()=>{
+ const {nodes,document,pointers}=viewer(service),screen=nodes.get('screen'),input=nodes.get('type');
  assert.equal(screen.events.touchend.options.capture,true);
- screen.fire('touchstart',{touches:[{clientX:10,clientY:20}]});screen.fire('touchend',{touches:[]});
+ assert.equal(screen.events.touchend.options.passive,false);
+ tap(screen);
  assert.equal(document.activeElement,input);
+ assert.deepEqual(pointers.map(p=>p.type),['mousedown','mouseup']);
  input.blur();
- screen.fire('touchstart',{touches:[{clientX:10,clientY:20}]});screen.fire('touchmove',{touches:[{clientX:90,clientY:20}]});screen.fire('touchend',{touches:[]});
+ screen.fire('touchstart',{touches:[point(10,90)]});screen.fire('touchmove',{touches:[point(10,20)]});
+ screen.fire('touchend',{touches:[],changedTouches:[point(10,20)]});
+ assert.equal(document.activeElement,null);
+ assert.equal(pointers.at(-1).type,'wheel');
+ assert.equal(pointers.at(-1).deltaY,70);
+});
+test('pinch zoom anchors at the fingers and zoomed drag pans before scrolling the remote page',()=>{
+ const {nodes,pointers,document}=viewer(),screen=nodes.get('screen');
+ screen.fire('touchstart',{touches:[point(150,80)]});
+ screen.fire('touchstart',{touches:[point(150,80),point(210,80)]});
+ screen.fire('touchmove',{touches:[point(120,80),point(240,80)]});
+ screen.fire('touchend',{touches:[point(120,80)],changedTouches:[point(240,80)]});
+ screen.fire('touchend',{touches:[],changedTouches:[point(120,80)]});
+ assert.equal(screen.styles['--screen-size'],'200%');
+ assert.equal(screen.styles['--screen-x'],'-180px');
+ assert.equal(screen.styles['--screen-y'],'-80px');
+ screen.fire('touchstart',{touches:[point(60,100)]});screen.fire('touchmove',{touches:[point(60,130)]});
+ assert.equal(screen.styles['--screen-y'],'-50px');
+ assert.equal(pointers.length,0);
  assert.equal(document.activeElement,null);
 });
-test('IME commits once, deletion and next-field keys reach the remote browser',()=>{
+test('IME commits once, deletion and mobile Enter reach the remote browser',()=>{
  const {nodes,session}=viewer(),input=nodes.get('type');
- nodes.get('keyboard').onclick();
+ tap(nodes.get('screen'));
  input.fire('compositionstart');input.value+='中';input.fire('input');assert.deepEqual(session.keys,[]);
  input.fire('compositionend');input.fire('input');assert.deepEqual(session.keys,[0x01004e2d]);
  input.value=input.value.slice(1);input.fire('input');
- nodes.get('next').onclick();nodes.get('enter').onclick();
- assert.deepEqual(session.keys,[0x01004e2d,0xff08,0xff09,0xff0d]);
+ input.fire('keydown',{key:'Enter'});
+ assert.deepEqual(session.keys,[0x01004e2d,0xff08,0xff0d]);
 });
-test('zoom and pan use local viewport controls',()=>{
- const {nodes,session,document}=viewer();
- nodes.get('zoom').onclick();assert.equal(session.scaleViewport,false);assert.equal(session.clipViewport,true);
- nodes.get('pan').onclick();assert.equal(session.dragViewport,true);
- nodes.get('screen').fire('touchstart',{touches:[{clientX:10,clientY:20}]});nodes.get('screen').fire('touchend',{touches:[]});
- assert.equal(document.activeElement,null);
- nodes.get('zoom').onclick();assert.equal(session.scaleViewport,true);assert.equal(session.dragViewport,false);
+test('TikTok shows saved status without clicking save; BigSeller still has a save button',async()=>{
+ const t=viewer();
+ assert.equal(t.nodes.get('save').hidden,true);
+ assert.equal(t.nodes.get('entry').hidden,true);
+ await new Promise(resolve=>setImmediate(resolve));
+ t.setStatus('saved');
+ await t.timers[0]();
+ assert.equal(t.nodes.get('status').textContent,'Login saved');
+ assert.ok(t.requests.every(([path])=>path==='/save-status/test'));
+ const b=viewer('bigseller');
+ assert.equal(b.nodes.get('save').hidden,false);
+ await b.nodes.get('save').onclick();
+ assert.equal(b.requests[0][0],'/save/test');
 });
-test('phone draft preserves leading zeros and sends only when requested',()=>{
- const {nodes,session}=viewer(),draft=nodes.get('draft'),send=nodes.get('sendDraft');
- draft.value='001234';
- draft.fire('input');
- assert.deepEqual(session.keys,[]);
- send.onclick();
- assert.deepEqual(session.keys,[48,48,49,50,51,52]);
- assert.equal(draft.value,'');
- draft.value='pending';
- session.events.disconnect();
- assert.equal(draft.value,'');
- send.onclick();
- assert.equal(session.keys.length,6);
-});
-
 test('desktop shortcuts permit native paste and forward clipboard text exactly once',()=>{
  const {nodes,session}=viewer('tiktok',false),screen=nodes.get('screen');
  assert.equal(nodes.get('entry').hidden,false);
@@ -78,7 +96,7 @@ test('desktop shortcuts permit native paste and forward clipboard text exactly o
   screen.fire('keydown',{key:'v',[modifier]:true,stopPropagation(){stopped=true;}});
   assert.equal(stopped,true);
  }
- screen.fire('paste',{clipboardData:{getData:()=>'00a@!'},preventDefault(){}});
+ screen.fire('paste',{clipboardData:{getData:()=>'00a@!'}});
  assert.deepEqual(session.keys,[48,48,97,64,33]);
  session.events.disconnect();
  screen.fire('paste',{clipboardData:{getData:()=>'private'}});
