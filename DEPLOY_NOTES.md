@@ -52,11 +52,13 @@ proxy uses a different secret. GitHub uses matching `CONTROL_TOKEN` and
 Keep values in the service secret stores, never in documentation or commits.
 
 Verify `/health`, private owner commands, login buttons, and forwarding of an
-ordinary stock-bot command. Test a fresh private viewer link: enter credentials
-in the remote browser, open Product Ratings or BigSeller Inventory List, and tap
-**Save login**. Confirm Telegram success before running a supervised dry run.
-On a phone, verify tap-to-type, Zoom/Pan, Next field, and Enter with the keyboard
-open. Unit tests cannot establish physical-phone keyboard behavior.
+ordinary stock-bot command. Deploy the Worker with the updated viewer and push the
+updated relogin runner together. Test a fresh TikTok viewer link: sign in, select
+the requested shop, and close the viewer. Confirm Telegram reports the save
+before running a supervised dry run. For BigSeller, open Inventory List and tap
+**Save login** as before. On iPhone, verify tap-to-type, drag-to-scroll, pinch
+zoom, and that the canvas does not shrink when the keyboard opens.
+Unit tests cannot establish physical-phone keyboard behavior.
 
 ## BigSeller and Main Dashboard
 

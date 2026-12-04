@@ -931,7 +931,7 @@ def cookie_jar_path(profile: str) -> Path:
     return COOKIE_JAR_DIR / f"{profile}.json"
 
 
-def save_cookies(context, profile: str) -> None:
+def save_cookies(context, profile: str) -> bool:
     """Save cookies *and* localStorage where available; legacy cookie lists remain readable.
 
     GitHub's runner is discarded after every run. Playwright storage_state can
@@ -945,10 +945,10 @@ def save_cookies(context, profile: str) -> None:
             snapshot = {"cookies": context.cookies(), "origins": []}
     except Exception as exc:
         print(f"[{profile}] Could not read browser storage: {type(exc).__name__}")
-        return
+        return False
     if not snapshot.get("cookies"):
         print(f"[{profile}] No cookies to save; leaving existing session untouched.")
-        return
+        return False
     path = cookie_jar_path(profile)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -957,6 +957,7 @@ def save_cookies(context, profile: str) -> None:
         tmp.chmod(0o600)
     tmp.replace(path)
     print(f"[{profile}] Saved browser session (cookies + supported local storage).")
+    return True
 
 
 def load_cookies_into(context, profile: str) -> bool:

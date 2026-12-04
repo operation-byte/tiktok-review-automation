@@ -65,13 +65,11 @@ The existing stock-count commands remain intact; review controls use `/tt_`:
 
 Login links work on phone or computer. Allow a few minutes for the GitHub browser
 job to start, then open the private link. On a phone, tap a field in the remote
-screen to open the keyboard and type directly. Use **Zoom** for readable text,
-**Pan** to move around the enlarged screen, and **Next field** or **Enter** to
-navigate. Turn Pan off to type; the keyboard button also shows or hides typing.
-Complete TikTok login/OTP directly in the browser, confirm the correct shop, and press
-Save login. The job checks the authenticated Product ratings page before saving
-the refreshed cookie jar into the latest encrypted state. Telegram confirms the
-save. Sessions expire 15 minutes after startup; an incomplete login leaves the
+screen to open your phone keyboard. Drag to scroll and pinch to zoom. Sign in
+and select the shop that matches the private link. Once the runner verifies the
+authenticated Product ratings page and the selected shop, it saves the encrypted
+login automatically. The viewer does not have to stay open. Telegram confirms the save.
+Sessions expire 15 minutes after startup; an incomplete login leaves the
 cloud state untouched. The browser closes at job end.
 
 Login expiry is detected during scheduled/manual checks, not instantaneously.

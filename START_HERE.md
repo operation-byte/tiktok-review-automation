@@ -71,7 +71,7 @@ access, keep `GOOGLE_SHEETS_MODE=off`.
 
 Send `/tt_login` privately and choose a shop, or use `/tt_login welive_main`.
 Open the private link, complete login and OTP, open Product Ratings for the
-correct shop, and tap **Save login**. Telegram confirms the verified save.
+correct shop. TikTok verification and saving are automatic, even if you close the viewer after sign-in. Telegram confirms the verified save.
 Existing history is restored before saving the refreshed session.
 
 For BigSeller, tap **Login to BigSeller** in an expiry alert or send `/bs_login`.
