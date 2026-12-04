@@ -7,6 +7,12 @@ const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Con
 const reply=(text,status=200)=>new Response(text,{status,headers});
 const json=value=>new Response(JSON.stringify(value),{headers:{...headers,'Content-Type':'application/json'}});
 const hash=async text=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))).map(x=>x.toString(16).padStart(2,'0')).join('');
+const fieldKinds=new Set(['text','password','otp','email','tel','numeric','decimal','search','url']);
+export function validFieldMap(fields){
+ return Array.isArray(fields)&&fields.length<=32&&fields.every(row=>Array.isArray(row)&&row.length===6&&
+  row.slice(0,4).every(Number.isSafeInteger)&&row[0]>=0&&row[1]>=0&&row[0]<row[2]&&row[1]<row[3]&&
+  row[2]<=1440&&row[3]<=900&&fieldKinds.has(row[4])&&(row[5]===0||row[5]===1));
+}
 const token=()=>crypto.randomUUID()+crypto.randomUUID();
 export function authorised(message,owner){return message?.chat?.type==='private' && String(message.from?.id)===owner && String(message.chat?.id)===owner;}
 export function parseCommand(text=''){
@@ -34,7 +40,7 @@ export const validSession=(s,now=Date.now())=>!!s && s.expires>now && ['starting
 const HELP='TikTok reviews\n/tt_status — latest run and login status\n/tt_run [shop|all] — live review check\n/tt_dryrun [shop|all] — no posting\n/tt_pause — pause future live runs\n/tt_resume — enable daily runs\n/tt_login — tap a shop button to log in\n/tt_errors — recent failures and recovery\nShop names: welive_main, snackersbox, konomi_living.\nRelogin opens a private browser link on phone or computer. Never send passwords or OTPs in chat.';
 const BS_HELP='BigSeller stock sync\n/bs_login — private BigSeller login browser\n/bs_run — export Single SKU inventory and update dashboard stock\n/bs_dryrun — download and validate export without updating stock\n/bs_status — latest login, stock import and job status\n/bs_pause — pause scheduled syncs\n/bs_resume — enable scheduled syncs\n/bs_errors — recent failed jobs\nUse Warehouse in the main dashboard for the same controls. Never send passwords or OTPs in chat.';
 export class Control{
- constructor(ctx,env){this.ctx=ctx;this.env=env;this.agent=null;this.viewer=null;this.pending=[];this.busy=false;this.commandQueue=Promise.resolve();}
+ constructor(ctx,env){this.ctx=ctx;this.env=env;this.agent=null;this.viewer=null;this.fieldViewer=null;this.fieldMap=[];this.pending=[];this.busy=false;this.commandQueue=Promise.resolve();}
  async tg(method,body){const r=await fetch(`https://api.telegram.org/bot${this.env.BOT_TOKEN}/${method}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('Telegram delivery failed');return r;}
  async say(text,extra={}){try{await this.env.WEBHOOK_AUDIT.put('last_reply_attempt',JSON.stringify({at:new Date().toISOString(),type:text.startsWith('TikTok reviews')?'help':text.startsWith('Which shop')?'shop-prompt':'other'}))}catch(e){};let status=0,ok=false;try{const r=await this.tg('sendMessage',{chat_id:this.env.OWNER_ID,text,link_preview_options:{is_disabled:true},...extra});status=r.status;ok=true;}finally{try{await this.env.WEBHOOK_AUDIT.put('last_reply_result',JSON.stringify({at:new Date().toISOString(),status,ok}))}catch(e){}}}
  async gh(path,method='GET',body){const r=await fetch(`https://api.github.com/repos/${this.env.REPO}${path}`,{method,headers:{Authorization:`Bearer ${this.env.GH_TOKEN}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'tiktok-telegram-control','Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error(`GitHub ${r.status}`);return r.status===204?null:r.json();}
@@ -131,7 +137,7 @@ try{await this.env.WEBHOOK_AUDIT.put('last_tiktok_command',JSON.stringify({at:ne
   await this.say(action==='login'?`Starting a private login browser for ${LABELS[shop]}. Allow a few minutes for startup. Open this link on phone or computer:\n${link}\nThe browser is available for 15 minutes after startup. Select the correct shop. Your TikTok login will be verified and saved automatically. Do not forward this link.`:`Requested ${action==='run'?'live':'dry'} check for ${shop}. Results will arrive here. Use /tt_status for progress.`);
  }
  async alarm(){this.close();await this.ctx.storage.deleteAll();}
- close(){const sockets=[this.agent,this.viewer];this.agent=this.viewer=null;this.pending=[];for(const ws of sockets){try{ws?.close(1000,'Session ended');}catch{}}}
+ close(){const sockets=[this.agent,this.viewer,this.fieldViewer];this.agent=this.viewer=this.fieldViewer=null;this.fieldMap=[];this.pending=[];for(const ws of sockets){try{ws?.close(1000,'Session ended');}catch{}}}
  async fetch(request){
   const url=new URL(request.url),path=url.pathname;
   if(path==='/command'){try{await this.env.WEBHOOK_AUDIT.put('last_do_command',JSON.stringify({at:new Date().toISOString(),received:true}))}catch{}await this.update(await request.json());return reply('ok');}
@@ -170,14 +176,35 @@ try{await this.env.WEBHOOK_AUDIT.put('last_tiktok_command',JSON.stringify({at:ne
   }
   if(path==='/login-result'){
    const {status}=await request.json();
-   if(s.service==='bigseller'||!['checking','waiting','wrong_shop','saved','expired','failed'].includes(status))return reply('Invalid status',400);
+   if(s.service==='bigseller'||!['checking','waiting','wrong_shop','not_verified','saved','expired','failed'].includes(status))return reply('Invalid status',400);
    if(await this.ctx.storage.get('loginStatus')==='saved')return reply('Already saved');
    await this.ctx.storage.put('loginStatus',status);return reply('ok');
+  }
+  if(path==='/field-map'){
+   const raw=await request.text();if(raw.length>3000)return reply('Invalid field map',400);
+   let fields;try{({fields}=JSON.parse(raw));}catch{return reply('Invalid field map',400);}
+   if(!validFieldMap(fields))return reply('Invalid field map',400);
+   this.fieldMap=fields;
+   try{this.fieldViewer?.send(JSON.stringify(fields));}catch{this.fieldViewer=null;}
+   return reply('ok');
   }
   if(path==='/agent'){try{await this.env.WEBHOOK_AUDIT.put('last_agent_connection',JSON.stringify({at:new Date().toISOString(),shop:s.shop}))}catch{};return this.socket('agent');}
   const cookie=request.headers.get('cookie')?.match(/(?:^|;\s*)tt_session=([^;]+)/)?.[1]||'';
   if(!cookie||await hash(cookie)!==s.keyHash)return reply('Open your private link from Telegram first.',403);
-  if(path==='/save'){await this.ctx.storage.put('saveRequested',true);return reply('Requested verification. Wait for Telegram confirmation.');}
+  if(path==='/save'){
+   await this.ctx.storage.put('saveRequested',true);
+   if(s.service!=='bigseller'&&await this.ctx.storage.get('loginStatus')!=='saved')await this.ctx.storage.put('loginStatus','checking');
+   return reply('Requested verification. Wait for Telegram confirmation.');
+  }
+  if(path==='/field-events'){
+   if(this.fieldViewer)return reply('Field stream already connected',409);
+   const pair=new WebSocketPair(),client=pair[0],server=pair[1];
+   this.fieldViewer=server;server.accept();
+   const clear=()=>{if(this.fieldViewer===server)this.fieldViewer=null;};
+   server.addEventListener('close',clear);server.addEventListener('error',clear);
+   server.send(JSON.stringify(this.fieldMap));
+   return new Response(null,{status:101,webSocket:client});
+  }
   if(path==='/vnc'){try{await this.env.WEBHOOK_AUDIT.put('last_viewer_connection',JSON.stringify({at:new Date().toISOString(),shop:s.shop,agentConnected:!!this.agent,viewerConnected:!!this.viewer}))}catch{};if(!this.agent)return reply('Browser is starting. Please reconnect shortly.',503);if(!this.viewer)await this.ctx.storage.put('viewerOpened',true);return this.socket('viewer');}
   return reply('Not found',404);
  }
@@ -283,7 +310,7 @@ export default {async scheduled(_event,env,_ctx){
   if(request.headers.get('Authorization')!==`Bearer ${env.CONTROL_TOKEN}`)return reply('Forbidden',403);
   return control().fetch('https://internal/summary',{method:'POST',body:await request.text()});
  }
- const m=p.match(/^\/(open|viewer|auth|vnc|save|save-status|api\/session)\/([a-f0-9-]{36})(?:\/(ready|finish|agent|poll|login-result))?$/);
+ const m=p.match(/^\/(open|viewer|auth|vnc|save|save-status|field-events|api\/session)\/([a-f0-9-]{36})(?:\/(ready|finish|agent|poll|login-result|field-map))?$/);
  if(!m)return reply('Not found',404);
  const [,route,id,operation]=m;
  const stub=env.CONTROL.get(env.CONTROL.idFromName('session:'+id));
@@ -294,11 +321,12 @@ export default {async scheduled(_event,env,_ctx){
    // Poll implemented inside the session object; no credentials or pixels stored.
    return stub.fetch('https://internal/poll');
   }
-  if(!['ready','finish','agent','login-result'].includes(operation))return reply('Not found',404);
+  if(!['ready','finish','agent','login-result','field-map'].includes(operation))return reply('Not found',404);
   return stub.fetch(new Request('https://internal/'+operation,request));
  }
  if(request.headers.get('Origin')!==url.origin)return reply('Forbidden',403);
- if(route==='vnc'&&request.headers.get('Upgrade')?.toLowerCase()!=='websocket')return reply('WebSocket required',400);
- if(route!=='vnc'&&request.method!=='POST')return reply('Method not allowed',405);
+ const socketRoute=route==='vnc'||route==='field-events';
+ if(socketRoute&&request.headers.get('Upgrade')?.toLowerCase()!=='websocket')return reply('WebSocket required',400);
+ if(!socketRoute&&request.method!=='POST')return reply('Method not allowed',405);
  return stub.fetch(new Request('https://internal/'+route,request));
 }};

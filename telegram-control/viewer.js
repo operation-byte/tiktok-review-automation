@@ -8,6 +8,8 @@ if(bigseller){document.title='BigSeller secure login';document.querySelector('h1
 const $=x=>document.getElementById(x);
 const pill=$('pill'),statusText=$('status'),hint=$('hint'),overlay=$('overlay'),overlayText=$('overlayText'),stage=$('stage');
 const save=$('save'),reconnect=$('connect'),input=$('type');
+const tools=$('mobileTools'),pasteField=$('pasteField'),copyField=$('copyField');
+let fieldSocket=null,fieldRetry=0,fieldMap=[],fieldAt=0,selectedField=null,copyUntil=0,copyResolver=null,wheelFrame=0,queuedWheel=null;
 let composing=false,gesture=null,scale=1,x=0,y=0,loginPoll=0,lastLoginStatus='',loginChecking=false;
 const RETRY_MS=3000,START_LIMIT_MS=5*60000,DROP_RETRIES=5,SAVE_LOCK_MS=20000;
 const touch=matchMedia('(pointer: coarse)').matches;
@@ -23,15 +25,15 @@ function render(status,help,cover){
  pill.dataset.state={live:'live',saving:'live',ended:'ended',dropped:'error'}[state]||'wait';
  statusText.textContent=status;hint.textContent=help;
  overlay.hidden=!cover;if(cover)overlayText.textContent=cover;
- save.hidden=!bigseller;enable(save,state==='live');save.textContent=state==='saving'?'Checking login…':'Save login';
+ save.hidden=state==='ended';enable(save,state==='live');save.textContent=state==='saving'?'Checking login…':'Save login';
  $('entry').hidden=state!=='live'||touch;
  if(state!=='live'){ $('draft').value=''; $('account').value=''; remoteClipboard=''; $('copyRemote').hidden=true; }
- if(state!=='live')input.blur();
+ if(state!=='live')clearField();
  reconnect.hidden=!(state==='dropped'||(state==='starting'&&Date.now()-viewerStart>60000));
 }
 function liveHint(){
  const interaction=touch?'Tap a field to type. Drag to scroll and pinch to zoom. ':'Click a field to type, or use Ctrl+V or ⌘V. ';
- return interaction+(bigseller?'Open '+destination+', then select Save login.':'Sign in to the requested shop. Your login is checked and saved automatically, even if you close this tab.');
+ return interaction+(bigseller?'Open '+destination+', then select Save login.':'Sign in to the requested shop. Login saves automatically after verification. You can also tap Save login.');
 }
 async function checkLogin(){
  if(bigseller||state==='ended'||loginChecking)return;
@@ -52,6 +54,8 @@ async function checkLogin(){
    return;
   }
   if(state==='live'&&status!==lastLoginStatus){
+   if(status==='checking')save.textContent='Checking login…';else save.textContent='Save login';
+   if(status==='not_verified')hint.textContent='Not saved yet. Finish signing in to the requested shop, then try Save login again.';
    if(status==='wrong_shop')hint.textContent='The selected TikTok shop does not match this login link. Switch to the requested shop.';
    if(status==='checking')hint.textContent='Checking the selected shop before saving…';
    if(status==='waiting')hint.textContent=liveHint();
@@ -70,7 +74,7 @@ function setState(next){
  else if(next==='live')render('Connected',liveHint());
  else if(next==='saving')render('Checking…','Checking your login. Telegram will confirm when it is saved.');
  else if(next==='dropped')render('Disconnected','The connection dropped. Tap reconnect, or send '+loginCommand+' for a new link if the session expired.','Connection lost.');
- else if(next==='ended')render('Ended',saveRequested?'This login session has finished. Check Telegram for the result.':'This login link has expired. Send '+loginCommand+' in Telegram for a new one.','Session ended.');
+ else if(next==='ended'){stopFields();render('Ended',saveRequested?'This login session has finished. Check Telegram for the result.':'This login link has expired. Send '+loginCommand+' in Telegram for a new one.','Session ended.');}
 }
 function fitStage(){
  // Match the box to the remote screen so no space is wasted on letterboxing.
@@ -85,12 +89,23 @@ function connect(){
   session.resizeSession=false;session.focusOnClick=!touch;
   session.qualityLevel=touch?3:5;session.compressionLevel=6;
   session.scaleViewport=true;session.clipViewport=false;session.dragViewport=false;
-  session.addEventListener('connect',()=>{dropRetries=0;lastLoginStatus='';setState('live');fitStage();});
+  session.addEventListener('connect',()=>{dropRetries=0;lastLoginStatus='';setState('live');fitStage();if(touch)startFields();});
   session.addEventListener('desktopname',fitStage);
   session.addEventListener('clipboard',event=>{
    if(rfb!==session||state!=='live')return;
-   remoteClipboard=event.detail.text;
-   $('copyRemote').hidden=!remoteClipboard;
+   if(touch){
+    if(Date.now()>copyUntil||!selectedField||['password','otp'].includes(selectedField[4]))return;
+    const value=event.detail.text;
+    if(typeof value==='string'){
+     if(copyResolver){copyResolver(value);copyResolver=null;}
+     remoteClipboard=value;
+     copyField.textContent='Copy to phone';
+    }
+    copyUntil=0;
+   }else{
+    remoteClipboard=event.detail.text;
+    $('copyRemote').hidden=!remoteClipboard;
+   }
   });
   session.addEventListener('disconnect',()=>{if(rfb!==session)return;rfb=null;lost();});
   session.addEventListener('securityfailure',()=>{if(rfb!==session)return;rfb=null;setState('ended');});
@@ -99,6 +114,7 @@ function connect(){
 }
 function lost(){
  if(state==='ended')return;
+ stopFields();
  if(!bigseller)void checkLogin();
  if(saveRequested&&state!=='starting'){setState('ended');return;}
  if(state==='starting'){
@@ -108,11 +124,29 @@ function lost(){
  setState('dropped');
  if(dropRetries<DROP_RETRIES){dropRetries++;render('Reconnecting…','The connection dropped. Reconnecting automatically…','Reconnecting…');retryTimer=setTimeout(connect,RETRY_MS);}
 }
+function signalSave(){
+ return fetch(`/save/${id}`,{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true});
+}
+if(!bigseller)window.addEventListener('pagehide',()=>{
+ // The runner outlives this page. This signal only requests verification.
+ if(state==='live'&&!navigator.sendBeacon?.(`/save/${id}`))void signalSave().catch(()=>{});
+});
 save.onclick=async()=>{
- if(!bigseller||!enabled(save))return;
+ if(!enabled(save))return;
+ if(!bigseller){
+  enable(save,false);save.textContent='Checking login…';
+  try{
+   const r=await signalSave();
+   if(!r.ok)throw Error();
+   hint.textContent='Checking the selected shop now. Telegram confirms a successful save.';
+   lastLoginStatus='';void checkLogin();
+  }catch{save.textContent='Save login';hint.textContent='Could not request a save. Check your connection and try again.';}
+  finally{if(state==='live')enable(save,true);}
+  return;
+ }
  setState('saving');saveRequested=true;
  try{
-  const r=await fetch(`/save/${id}`,{method:'POST',headers:{'Content-Type':'application/json'}});
+  const r=await signalSave();
   if(r.status===410||r.status===403){setState('ended');return;}
   if(!r.ok)throw Error();
  }catch{saveRequested=false;setState('live');hint.textContent='Could not reach the server. Check your connection, then tap Save login again.';return;}
@@ -185,12 +219,107 @@ $('sendDraft').onclick=sendDraft;
 draft.addEventListener('keydown',event=>{
  if(event.key==='Enter'&&!event.isComposing){event.preventDefault();sendDraft();}
 });
+function fieldAllowed(f){
+ return Array.isArray(f)&&f.length===6&&f.slice(0,4).every(Number.isFinite)&&
+  ['text','password','otp','email','tel','numeric','decimal','search','url'].includes(f[4]);
+}
+function sameField(a,b){return !!a&&!!b&&a.slice(0,5).every((v,i)=>v===b[i]);}
+function renderClipboard(){
+ tools.hidden=!touch||state!=='live'||!selectedField;
+ copyField.hidden=!selectedField||['password','otp'].includes(selectedField[4]);
+}
+function clearField(){
+ selectedField=null;remoteClipboard='';copyUntil=0;copyResolver=null;copyField.textContent='Copy';
+ input.blur();renderClipboard();
+}
+function stopFields(){
+ clearTimeout(fieldRetry);
+ const old=fieldSocket;fieldSocket=null;fieldMap=[];fieldAt=0;
+ if(old)old.close();
+ clearField();
+}
+function startFields(){
+ if(!touch||state!=='live'||fieldSocket)return;
+ const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/field-events/${id}`);
+ fieldSocket=ws;
+ ws.onmessage=e=>{
+  if(fieldSocket!==ws)return;
+  try{
+   const next=JSON.parse(e.data);if(!Array.isArray(next))return;
+   fieldMap=next.filter(fieldAllowed);fieldAt=Date.now();
+   if(selectedField){
+    let current=fieldMap.find(f=>sameField(f,selectedField));
+    if(current)selectedField=current;
+    else clearField();
+   }
+  }catch{/* ignore malformed maps */}
+ };
+ ws.onclose=()=>{
+  if(fieldSocket!==ws)return;
+  fieldSocket=null;fieldMap=[];fieldAt=0;
+  if(state==='live')fieldRetry=setTimeout(startFields,2000);
+ };
+}
+function fieldAtPoint(t){
+ const canvas=screen.querySelector('canvas');if(!canvas||Date.now()-fieldAt>2600)return null;
+ const r=canvas.getBoundingClientRect();if(!r.width||!r.height)return null;
+ const px=(t.clientX-r.left)*canvas.width/r.width,py=(t.clientY-r.top)*canvas.height/r.height;
+ return fieldMap.find(f=>px>=f[0]&&px<f[2]&&py>=f[1]&&py<f[3])||null;
+}
 function resetInput(){input.value=SENTINEL;input.setSelectionRange(SENTINEL.length,SENTINEL.length);}
-function openKeyboard(){
+function openKeyboard(field){
  if(state!=='live')return;
+ if(!field){clearField();return;}
+ if(!sameField(field,selectedField)){remoteClipboard='';copyField.textContent='Copy';}
+ selectedField=field;
+ const mode={password:'text',otp:'numeric',text:'text',email:'email',tel:'tel',numeric:'numeric',decimal:'decimal',search:'search',url:'url'}[field[4]];
+ if(input.getAttribute('inputmode')!==mode){
+  input.blur();input.setAttribute('inputmode',mode);
+ }
  if(document.activeElement!==input){resetInput();input.focus({preventScroll:true});}
+ renderClipboard();
 }
 input.addEventListener('blur',()=>{composing=false;resetInput();});
+input.addEventListener('paste',event=>{
+ const value=event.clipboardData?.getData('text/plain');
+ if(selectedField?.[5]&&state==='live'&&typeof value==='string'&&value){
+  event.preventDefault();sendText(value);resetInput();
+ }
+});
+for(const action of [copyField,pasteField])action.addEventListener('pointerdown',event=>event.preventDefault());
+pasteField.onclick=async()=>{
+ const target=selectedField;if(!target||state!=='live')return;
+ try{
+  const value=await navigator.clipboard.readText();
+  if(state==='live'&&selectedField?.[5]&&sameField(target,selectedField)&&value)sendText(value);
+ }catch{hint.textContent='Clipboard permission was not granted. Use Paste from the iPhone keyboard or edit menu.';}
+};
+function controlKey(sym){
+ rfb.sendKey(0xffe3,'ControlLeft',true);
+ try{key(sym);}finally{rfb.sendKey(0xffe3,'ControlLeft',false);}
+}
+copyField.onclick=async()=>{
+ if(state!=='live'||!rfb||!selectedField?.[5]||['password','otp'].includes(selectedField[4]))return;
+ if(remoteClipboard){
+  try{await navigator.clipboard.writeText(remoteClipboard);remoteClipboard='';copyField.textContent='Copy';}
+  catch{hint.textContent='iPhone blocked clipboard access.';}
+  return;
+ }
+ copyUntil=Date.now()+1800;
+ // Safari needs the clipboard write started in the actual tap. Wait for the
+ // VNC clipboard event inside that ClipboardItem, not before requesting write.
+ let writing;
+ if(typeof ClipboardItem!=='undefined'&&navigator.clipboard?.write){
+  let value=new Promise(resolve=>{
+   copyResolver=resolve;
+   setTimeout(()=>{if(copyResolver===resolve){copyResolver=null;resolve('');}},1750);
+  });
+  writing=navigator.clipboard.write([new ClipboardItem({'text/plain':value.then(t=>{if(!t)throw Error('No text');return new Blob([t],{type:'text/plain'});})})]);
+ }
+ controlKey(0x61);controlKey(0x63);
+ try{if(writing){await writing;remoteClipboard='';copyField.textContent='Copy';hint.textContent='Copied to your clipboard.';}}
+ catch{hint.textContent='If Copy to phone appears, tap it to finish copying.';}
+};
 function forwardInput(){
  const value=input.value;
  if(value.length<SENTINEL.length)for(let i=value.length;i<SENTINEL.length;i++)key(0xff08);
@@ -209,9 +338,9 @@ input.addEventListener('keydown',e=>{
 // Ctrl+wheel. Forward mouse/wheel events to its canvas, which maps coordinates.
 const clamp=(v,min,max)=>Math.min(max,Math.max(min,v));
 function position(nextScale,nextX,nextY){
- scale=nextScale;
- x=clamp(nextX,stage.clientWidth*(1-scale),0);
- y=clamp(nextY,stage.clientHeight*(1-scale),0);
+ const nx=clamp(nextX,stage.clientWidth*(1-nextScale),0),ny=clamp(nextY,stage.clientHeight*(1-nextScale),0);
+ if(nextScale===scale&&nx===x&&ny===y)return;
+ scale=nextScale;x=nx;y=ny;
  screen.style.setProperty('--screen-size',scale*100+'%');
  screen.style.setProperty('--screen-x',x+'px');
  screen.style.setProperty('--screen-y',y+'px');
@@ -231,6 +360,15 @@ function remotePointer(tap,deltaX=0,deltaY=0){
   canvas.dispatchEvent(new MouseEvent('mousedown',{...pos,button:0,buttons:1,cancelable:true,bubbles:true}));
   canvas.dispatchEvent(new MouseEvent('mouseup',{...pos,button:0,buttons:0,cancelable:true,bubbles:true}));
  }
+}
+function flushWheel(){
+ const wheel=queuedWheel;queuedWheel=null;wheelFrame=0;
+ if(wheel&&state==='live')remotePointer(wheel.point,wheel.dx,wheel.dy);
+}
+function queueWheel(t,dx,dy){
+ const prev=queuedWheel;
+ queuedWheel={point:point(t),dx:(prev?.dx||0)+dx,dy:(prev?.dy||0)+dy};
+ if(!wheelFrame)wheelFrame=window.requestAnimationFrame(flushWheel);
 }
 function handleTouch(e){
  if(!touch)return;
@@ -254,12 +392,12 @@ function handleTouch(e){
   const dx=a.clientX-gesture.last.clientX,dy=a.clientY-gesture.last.clientY,oldX=x,oldY=y;
   position(scale,x+dx,y+dy);
   const wheelX=x-oldX-dx,wheelY=y-oldY-dy;
-  if(wheelX||wheelY)remotePointer(a,wheelX,wheelY);
+  if(wheelX||wheelY){fieldAt=0;queueWheel(a,wheelX,wheelY);}
   gesture.last=point(a);return;
  }
  if(!a&&e.type==='touchend'){
   const t=e.changedTouches[0];
-  if(gesture?.mode==='tap'&&t){remotePointer(t);openKeyboard();}
+  if(gesture?.mode==='tap'&&t){flushWheel();const f=fieldAtPoint(t);remotePointer(t);openKeyboard(f);}
   gesture=null;
  }
 }
