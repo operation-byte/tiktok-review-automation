@@ -73,3 +73,11 @@ def test_signed_in_home_automatically_loads_protected_ratings(monkeypatch):
         'welive_main', timeout=5, viewer_opened=lambda: True, status=seen.append)
     assert len(pages) == 2
     assert pages[-1].url == remote_login.RATINGS_URL
+
+def test_manual_check_does_not_persist_an_unverified_session(monkeypatch):
+    fake_clock(monkeypatch)
+    seen = []
+    assert not remote_login.wait_for_verified_login(
+        SimpleNamespace(pages=[Page(labels=[])]), 'welive_main', timeout=2,
+        viewer_opened=lambda: True, status=seen.append, requested=lambda: True)
+    assert seen and set(seen) == {'not_verified'}
