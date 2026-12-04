@@ -128,7 +128,7 @@ try{await this.env.WEBHOOK_AUDIT.put('last_tiktok_command',JSON.stringify({at:ne
    link=`${this.env.PUBLIC_URL}/open/${inputs.session}#${key}`;
   }
   try{await this.gh(`/actions/workflows/${workflow}/dispatches`,'POST',{ref:'main',inputs});}catch(e){await this.ctx.storage.delete('lastDispatch');throw e;}
-  await this.say(action==='login'?`Starting a private login browser for ${LABELS[shop]}. Allow a few minutes for startup. Open this link on phone or computer:\n${link}\nThe browser is available for 15 minutes after startup. Select the correct shop, then use “Save login” in the viewer. Do not forward this link.`:`Requested ${action==='run'?'live':'dry'} check for ${shop}. Results will arrive here. Use /tt_status for progress.`);
+  await this.say(action==='login'?`Starting a private login browser for ${LABELS[shop]}. Allow a few minutes for startup. Open this link on phone or computer:\n${link}\nThe browser is available for 15 minutes after startup. Select the correct shop. Your TikTok login will be verified and saved automatically. Do not forward this link.`:`Requested ${action==='run'?'live':'dry'} check for ${shop}. Results will arrive here. Use /tt_status for progress.`);
  }
  async alarm(){this.close();await this.ctx.storage.deleteAll();}
  close(){const sockets=[this.agent,this.viewer];this.agent=this.viewer=null;this.pending=[];for(const ws of sockets){try{ws?.close(1000,'Session ended');}catch{}}}
@@ -143,7 +143,14 @@ try{await this.env.WEBHOOK_AUDIT.put('last_tiktok_command',JSON.stringify({at:ne
  }
  if(path==='/summary'){const summary=await request.json();const key=summary.service==='bigseller'?'bigsellerSummary':'summary';const previous=await this.ctx.storage.get(key)||{};await this.ctx.storage.put(key,key==='bigsellerSummary'?{...previous,...summary}:summary);return reply('ok');}
   if(path==='/create'){const s=await request.json();await this.ctx.storage.put('session',s);await this.ctx.storage.setAlarm(s.expires);return reply('ok');}
-  const s=await this.ctx.storage.get('session');if(!validSession(s))return reply('Login session expired or finished. Request a new login from the dashboard or Telegram.',410);
+  const s=await this.ctx.storage.get('session');
+  if(path==='/save-status'){
+   if(!s||s.expires<=Date.now())return reply('Login session expired',410);
+   const key=request.headers.get('cookie')?.match(/(?:^|;\s*)tt_session=([^;]+)/)?.[1]||'';
+   if(!key||await hash(key)!==s.keyHash)return reply('Open your private link first.',403);
+   return json({status:await this.ctx.storage.get('loginStatus')||(s.status==='complete'?'expired':'waiting')});
+  }
+  if(!validSession(s))return reply('Login session expired or finished. Request a new login from the dashboard or Telegram.',410);
   if(path==='/auth'){try{await this.env.WEBHOOK_AUDIT.put('last_browser_auth',JSON.stringify({at:new Date().toISOString(),shop:s.shop}))}catch{};
    const key=(await request.json()).key;
    if(typeof key!=='string'||key.length>100||await hash(key)!==s.keyHash)return reply('Forbidden',403);
@@ -151,17 +158,27 @@ try{await this.env.WEBHOOK_AUDIT.put('last_tiktok_command',JSON.stringify({at:ne
   }
   if(path==='/ready'){try{await this.env.WEBHOOK_AUDIT.put('last_browser_ready',JSON.stringify({at:new Date().toISOString(),shop:s.shop,status:'ready'}))}catch{};
    s.status='ready';s.expires=Math.min(s.expires,Date.now()+15*60000);await this.ctx.storage.put('session',s);await this.ctx.storage.setAlarm(s.expires);
-   await this.say(`Private login browser ready for ${s.shop}${s.requestedAt ? ' after '+Math.round((Date.now()-s.requestedAt)/1000)+'s' : ''}. Open the link above. After logging into the correct shop, press Save login. Link expires in 15 minutes.`);return reply('ok');
+   await this.say(`Private login browser ready for ${s.shop}${s.requestedAt ? ' after '+Math.round((Date.now()-s.requestedAt)/1000)+'s' : ''}. Open the link above. ${s.service==='bigseller'?'After logging in, press Save login.':'After signing in to the correct shop, your TikTok login saves automatically.'} Link expires in 15 minutes.`);return reply('ok');
   }
   if(path==='/finish'){
    s.status='complete';await this.ctx.storage.put('session',s);this.close();return reply('ok');
   }
-  if(path==='/poll'){const save=await this.ctx.storage.get('saveRequested')||false;await this.ctx.storage.delete('saveRequested');return json({save,shop:s.shop,service:s.service||'tiktok',expires:s.expires});}
+  if(path==='/poll'){
+   const save=await this.ctx.storage.get('saveRequested')||false;
+   if(save)await this.ctx.storage.delete('saveRequested');
+   return json({save,opened:!!await this.ctx.storage.get('viewerOpened'),shop:s.shop,service:s.service||'tiktok',expires:s.expires});
+  }
+  if(path==='/login-result'){
+   const {status}=await request.json();
+   if(s.service==='bigseller'||!['checking','waiting','wrong_shop','saved','expired','failed'].includes(status))return reply('Invalid status',400);
+   if(await this.ctx.storage.get('loginStatus')==='saved')return reply('Already saved');
+   await this.ctx.storage.put('loginStatus',status);return reply('ok');
+  }
   if(path==='/agent'){try{await this.env.WEBHOOK_AUDIT.put('last_agent_connection',JSON.stringify({at:new Date().toISOString(),shop:s.shop}))}catch{};return this.socket('agent');}
   const cookie=request.headers.get('cookie')?.match(/(?:^|;\s*)tt_session=([^;]+)/)?.[1]||'';
   if(!cookie||await hash(cookie)!==s.keyHash)return reply('Open your private link from Telegram first.',403);
   if(path==='/save'){await this.ctx.storage.put('saveRequested',true);return reply('Requested verification. Wait for Telegram confirmation.');}
-  if(path==='/vnc'){try{await this.env.WEBHOOK_AUDIT.put('last_viewer_connection',JSON.stringify({at:new Date().toISOString(),shop:s.shop,agentConnected:!!this.agent,viewerConnected:!!this.viewer}))}catch{};if(!this.agent)return reply('Browser is starting. Please reconnect shortly.',503);return this.socket('viewer');}
+  if(path==='/vnc'){try{await this.env.WEBHOOK_AUDIT.put('last_viewer_connection',JSON.stringify({at:new Date().toISOString(),shop:s.shop,agentConnected:!!this.agent,viewerConnected:!!this.viewer}))}catch{};if(!this.agent)return reply('Browser is starting. Please reconnect shortly.',503);if(!this.viewer)await this.ctx.storage.put('viewerOpened',true);return this.socket('viewer');}
   return reply('Not found',404);
  }
  socket(kind){
@@ -266,7 +283,7 @@ export default {async scheduled(_event,env,_ctx){
   if(request.headers.get('Authorization')!==`Bearer ${env.CONTROL_TOKEN}`)return reply('Forbidden',403);
   return control().fetch('https://internal/summary',{method:'POST',body:await request.text()});
  }
- const m=p.match(/^\/(open|viewer|auth|vnc|save|api\/session)\/([a-f0-9-]{36})(?:\/(ready|finish|agent|poll))?$/);
+ const m=p.match(/^\/(open|viewer|auth|vnc|save|save-status|api\/session)\/([a-f0-9-]{36})(?:\/(ready|finish|agent|poll|login-result))?$/);
  if(!m)return reply('Not found',404);
  const [,route,id,operation]=m;
  const stub=env.CONTROL.get(env.CONTROL.idFromName('session:'+id));
@@ -277,7 +294,7 @@ export default {async scheduled(_event,env,_ctx){
    // Poll implemented inside the session object; no credentials or pixels stored.
    return stub.fetch('https://internal/poll');
   }
-  if(!['ready','finish','agent'].includes(operation))return reply('Not found',404);
+  if(!['ready','finish','agent','login-result'].includes(operation))return reply('Not found',404);
   return stub.fetch(new Request('https://internal/'+operation,request));
  }
  if(request.headers.get('Origin')!==url.origin)return reply('Forbidden',403);

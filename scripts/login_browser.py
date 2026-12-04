@@ -11,9 +11,10 @@ import time
 import urllib.request
 
 
-def control(operation):
+def control(operation, payload=None):
     url=os.environ['CONTROL_URL'].rstrip('/')+'/api/session/'+os.environ['LOGIN_SESSION']+'/'+operation
-    req=urllib.request.Request(url,headers={'User-Agent':'TikTokReviewControl/1.0','Authorization':'Bearer '+os.environ['CONTROL_TOKEN']},
+    data=None if payload is None else json.dumps(payload).encode()
+    req=urllib.request.Request(url,data=data,headers={'Content-Type':'application/json','User-Agent':'TikTokReviewControl/1.0','Authorization':'Bearer '+os.environ['CONTROL_TOKEN']},
                               method='GET' if operation=='poll' else 'POST')
     with urllib.request.urlopen(req,timeout=15) as r:
         body=r.read()
