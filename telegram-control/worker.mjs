@@ -224,26 +224,31 @@ try{await this.env.WEBHOOK_AUDIT.put('last_tiktok_command',JSON.stringify({at:ne
   return new Response(null,{status:101,webSocket:client});
  }
 }
-export default {async scheduled(_event,env,_ctx){
-  try{await env.WEBHOOK_AUDIT.put('cron_started_at',new Date().toISOString())}catch(e){console.warn('Audit start failed')}
-  try{const r=await env.LEGACY_BOT.fetch(new Request('https://welivebot.internal/',{method:'GET'}));await env.WEBHOOK_AUDIT.put('legacy_probe',JSON.stringify({at:new Date().toISOString(),ok:r.ok,status:r.status}))}catch(e){try{await env.WEBHOOK_AUDIT.put('legacy_probe',JSON.stringify({at:new Date().toISOString(),ok:false,error:String(e?.message||e).slice(0,200)}))}catch{}}
-  try{const r=await fetch('https://api.github.com/repos/'+env.REPO+'/actions/workflows/relogin.yml/runs?per_page=5',{headers:{Authorization:'Bearer '+env.GH_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'tiktok-telegram-control'},signal:AbortSignal.timeout(12000)});let summary={at:new Date().toISOString(),httpStatus:r.status};if(r.ok){const j=await r.json();summary.runs=(j.workflow_runs||[]).map(x=>({status:x.status,conclusion:x.conclusion,created_at:x.created_at,updated_at:x.updated_at,run_started_at:x.run_started_at,html_url:x.html_url})).slice(0,5)}await env.WEBHOOK_AUDIT.put('relogin_workflow',JSON.stringify(summary))}catch(e){try{await env.WEBHOOK_AUDIT.put('relogin_workflow',JSON.stringify({at:new Date().toISOString(),error:String(e?.message||e).slice(0,200)}))}catch{}}
-  try{
-    const headers={Authorization:'Bearer '+env.GH_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'tiktok-telegram-control'};
-    const base='https://api.github.com/repos/'+env.REPO;
-    const endpoints=[base+'/actions/workflows/daily-reviews.yml',base+'/actions/workflows/daily-reviews.yml/runs?per_page=16',base+'/actions/variables/AUTOMATION_ENABLED',base+'/contents/.github/workflows/daily-reviews.yml?ref=main'];
-    const answers=await Promise.allSettled(endpoints.map(url=>fetch(url,{headers,signal:AbortSignal.timeout(12000)})));
-    const audit={checkedAt:new Date().toISOString()};
-    for(let i=0;i<answers.length;i++){
-      const item=answers[i];if(item.status==='rejected'){audit[['workflow','runs','enabled','file'][i]]={error:String(item.reason).slice(0,150)};continue}
-      const response=item.value; const data=await response.json().catch(()=>({}));
-      if(i===0)audit.workflow={httpStatus:response.status,state:data.state,name:data.name,path:data.path};
-      if(i===1)audit.runs={httpStatus:response.status,total_count:data.total_count,recent:(data.workflow_runs||[]).slice(0,16).map(run=>({status:run.status,conclusion:run.conclusion,event:run.event,created_at:run.created_at,updated_at:run.updated_at,run_started_at:run.run_started_at,run_number:run.run_number,html_url:run.html_url}))};
-      if(i===2)audit.enabled={httpStatus:response.status,value:data.value||null};
-      if(i===3){let yaml='';try{yaml=atob((data.content||'').replace(/\n/g,''))}catch{}audit.file={httpStatus:response.status,sha:data.sha,scheduleLines:yaml.split('\n').filter(line=>/cron:|schedule:|workflow_dispatch:|env:|AUTOMATION_ENABLED|SHOP/.test(line)).slice(0,35)};}
-    }
-    await env.WEBHOOK_AUDIT.put('daily_workflow_audit',JSON.stringify(audit));
-  }catch(e){try{await env.WEBHOOK_AUDIT.put('daily_workflow_audit',JSON.stringify({checkedAt:new Date().toISOString(),error:String(e?.message||e).slice(0,160)}))}catch{}}
+export default {async scheduled(event,env,_ctx){
+  // Limit scheduled KV diagnostics to two batches per hour. Webhook repair
+  // still runs on every five-minute tick, even when the KV quota is exhausted.
+  const auditDue=Number.isFinite(event?.scheduledTime)&&new Date(event.scheduledTime).getUTCMinutes()%30===0;
+  if(auditDue){
+    try{await env.WEBHOOK_AUDIT.put('cron_started_at',new Date().toISOString())}catch(e){console.warn('Audit start failed')}
+    try{const r=await env.LEGACY_BOT.fetch(new Request('https://welivebot.internal/',{method:'GET'}));await env.WEBHOOK_AUDIT.put('legacy_probe',JSON.stringify({at:new Date().toISOString(),ok:r.ok,status:r.status}))}catch(e){try{await env.WEBHOOK_AUDIT.put('legacy_probe',JSON.stringify({at:new Date().toISOString(),ok:false,error:String(e?.message||e).slice(0,200)}))}catch{}}
+    try{const r=await fetch('https://api.github.com/repos/'+env.REPO+'/actions/workflows/relogin.yml/runs?per_page=5',{headers:{Authorization:'Bearer '+env.GH_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'tiktok-telegram-control'},signal:AbortSignal.timeout(12000)});let summary={at:new Date().toISOString(),httpStatus:r.status};if(r.ok){const j=await r.json();summary.runs=(j.workflow_runs||[]).map(x=>({status:x.status,conclusion:x.conclusion,created_at:x.created_at,updated_at:x.updated_at,run_started_at:x.run_started_at,html_url:x.html_url})).slice(0,5)}await env.WEBHOOK_AUDIT.put('relogin_workflow',JSON.stringify(summary))}catch(e){try{await env.WEBHOOK_AUDIT.put('relogin_workflow',JSON.stringify({at:new Date().toISOString(),error:String(e?.message||e).slice(0,200)}))}catch{}}
+    try{
+      const headers={Authorization:'Bearer '+env.GH_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'tiktok-telegram-control'};
+      const base='https://api.github.com/repos/'+env.REPO;
+      const endpoints=[base+'/actions/workflows/daily-reviews.yml',base+'/actions/workflows/daily-reviews.yml/runs?per_page=16',base+'/actions/variables/AUTOMATION_ENABLED',base+'/contents/.github/workflows/daily-reviews.yml?ref=main'];
+      const answers=await Promise.allSettled(endpoints.map(url=>fetch(url,{headers,signal:AbortSignal.timeout(12000)})));
+      const audit={checkedAt:new Date().toISOString()};
+      for(let i=0;i<answers.length;i++){
+        const item=answers[i];if(item.status==='rejected'){audit[['workflow','runs','enabled','file'][i]]={error:String(item.reason).slice(0,150)};continue}
+        const response=item.value; const data=await response.json().catch(()=>({}));
+        if(i===0)audit.workflow={httpStatus:response.status,state:data.state,name:data.name,path:data.path};
+        if(i===1)audit.runs={httpStatus:response.status,total_count:data.total_count,recent:(data.workflow_runs||[]).slice(0,16).map(run=>({status:run.status,conclusion:run.conclusion,event:run.event,created_at:run.created_at,updated_at:run.updated_at,run_started_at:run.run_started_at,run_number:run.run_number,html_url:run.html_url}))};
+        if(i===2)audit.enabled={httpStatus:response.status,value:data.value||null};
+        if(i===3){let yaml='';try{yaml=atob((data.content||'').replace(/\n/g,''))}catch{}audit.file={httpStatus:response.status,sha:data.sha,scheduleLines:yaml.split('\n').filter(line=>/cron:|schedule:|workflow_dispatch:|env:|AUTOMATION_ENABLED|SHOP/.test(line)).slice(0,35)};}
+      }
+      await env.WEBHOOK_AUDIT.put('daily_workflow_audit',JSON.stringify(audit));
+    }catch(e){try{await env.WEBHOOK_AUDIT.put('daily_workflow_audit',JSON.stringify({checkedAt:new Date().toISOString(),error:String(e?.message||e).slice(0,160)}))}catch{}}
+  }
 
   const control=env.CONTROL.get(env.CONTROL.idFromName('control'));
   const expected=env.PUBLIC_URL.replace(/\/$/,'')+'/telegram';
@@ -253,7 +258,7 @@ export default {async scheduled(_event,env,_ctx){
   if(!infoRes.ok)throw Error('Telegram getWebhookInfo HTTP '+infoRes.status);
   const info=await infoRes.json();
   if(!info.ok)throw Error('Telegram getWebhookInfo rejected request');
-  try{await env.WEBHOOK_AUDIT.put('telegram_info',JSON.stringify({checkedAt:new Date().toISOString(),webhookHost:(()=>{try{return new URL(info.result?.url).host}catch{return ''}})(),webhookPath:(()=>{try{return new URL(info.result?.url).pathname}catch{return ''}})(),pending:info.result?.pending_update_count??0,lastErrorDate:info.result?.last_error_date||null,lastErrorMessage:String(info.result?.last_error_message||'').slice(0,250)}))}catch(e){console.warn('Audit info failed')}
+  if(auditDue)try{await env.WEBHOOK_AUDIT.put('telegram_info',JSON.stringify({checkedAt:new Date().toISOString(),webhookHost:(()=>{try{return new URL(info.result?.url).host}catch{return ''}})(),webhookPath:(()=>{try{return new URL(info.result?.url).pathname}catch{return ''}})(),pending:info.result?.pending_update_count??0,lastErrorDate:info.result?.last_error_date||null,lastErrorMessage:String(info.result?.last_error_message||'').slice(0,250)}))}catch(e){console.warn('Audit info failed')}
   const repair=!previous.configured||info.result?.url!==expected;
   if(repair){
     const response=await fetch('https://api.telegram.org/bot'+env.BOT_TOKEN+'/setWebhook',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:expected,secret_token:env.WEBHOOK_SECRET,drop_pending_updates:false,allowed_updates:[]}),signal:AbortSignal.timeout(15000)});
